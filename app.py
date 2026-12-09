@@ -17,7 +17,7 @@ NAMA_BULAN = [
     "Juli", "Agustus", "September", "Oktober", "November", "Desember",
 ]
 
-LOGO_PATH = Path(__file__).parent / "asset" / "logo.png"
+LOGO_PATH = Path(__file__).parent / "assets" / "logo.png"
 
 
 def logo_base64() -> str:
