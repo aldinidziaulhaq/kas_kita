@@ -246,10 +246,11 @@ def rekap_tahunan(tahun: int) -> pd.DataFrame:
             "SELECT mahasiswa_id, bulan, SUM(lunas) AS n FROM pembayaran WHERE tahun=? GROUP BY mahasiswa_id, bulan",
             conn, params=(tahun,),
         )
-    df = pd.DataFrame({"Nama": mhs["nama"]}, index=mhs["id"])
+    ids = mhs["id"].tolist()
+    df = pd.DataFrame({"Nama": mhs["nama"].tolist()})
     for i, nama in enumerate(NAMA_BULAN, start=1):
         s = bayar[bayar["bulan"] == i].set_index("mahasiswa_id")["n"]
-        df[nama] = (s.reindex(mhs["id"]).fillna(0).astype(int) * IURAN_PER_MINGGU).values
+        df[nama] = (s.reindex(ids).fillna(0).astype(int) * IURAN_PER_MINGGU).tolist()
     df["Total"] = df[NAMA_BULAN].sum(axis=1)
     return df.reset_index(drop=True)
 
