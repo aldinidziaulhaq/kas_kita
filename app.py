@@ -1,9 +1,11 @@
+import base64
 import os
 import sqlite3
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+from PIL import Image
 
 # ---------------------------------------------------------------- Konfigurasi
 DB_PATH = Path(__file__).parent / "kas.db"
@@ -15,44 +17,145 @@ NAMA_BULAN = [
     "Juli", "Agustus", "September", "Oktober", "November", "Desember",
 ]
 
-st.set_page_config(page_title="Kas Kelas", layout="wide")
+LOGO_PATH = Path(__file__).parent / "asset" / "logo.png"
+
+
+def logo_base64() -> str:
+    if LOGO_PATH.exists():
+        return base64.b64encode(LOGO_PATH.read_bytes()).decode()
+    return ""
+
+
+try:
+    _icon = Image.open(LOGO_PATH) if LOGO_PATH.exists() else None
+except Exception:
+    _icon = None
+
+st.set_page_config(page_title="Kas Kelas STT Cipasung", page_icon=_icon, layout="wide")
 
 CSS = """
 <style>
-.header-box {
-    background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 100%);
-    color: #ffffff; padding: 22px 26px; border-radius: 14px; margin-bottom: 18px;
+:root {
+    --hijau-gelap: #064e3b;
+    --hijau-tua: #047857;
+    --hijau: #10b981;
+    --hijau-muda: #d1fae5;
+    --hijau-pucat: #ecfdf5;
+    --merah: #b91c1c;
+    --teks: #0f2a22;
+    --radius: 14px;
+    --bayangan: 0 6px 18px rgba(6, 78, 59, 0.14);
 }
-.header-box h1 { color: #ffffff; margin: 0; font-size: 1.9rem; }
-.header-box p { color: #dbeafe; margin: 4px 0 0 0; font-size: 0.95rem; }
 
+/* Latar belakang halaman: gradasi hijau + pola segitiga halus */
+.stApp {
+    background-color: var(--hijau-pucat);
+    background-image:
+        linear-gradient(60deg, rgba(4,120,87,0.06) 25%, transparent 25%),
+        linear-gradient(120deg, rgba(4,120,87,0.06) 25%, transparent 25%),
+        linear-gradient(165deg, #f0fdf4 0%, #d1fae5 48%, #a7f3d0 100%);
+    background-size: 64px 110px, 64px 110px, 100% 100%;
+    background-attachment: fixed;
+    color: var(--teks);
+}
+header[data-testid="stHeader"] { background: transparent; }
+
+/* Panel isi utama */
+.block-container {
+    background: rgba(255, 255, 255, 0.90);
+    border-radius: 20px;
+    padding: 2rem 2.2rem 2.5rem 2.2rem;
+    margin-top: 1rem;
+    box-shadow: var(--bayangan);
+    border: 1px solid rgba(4, 120, 87, 0.15);
+    max-width: 1200px;
+}
+
+/* Sidebar */
+section[data-testid="stSidebar"] {
+    background: linear-gradient(180deg, var(--hijau-gelap) 0%, var(--hijau-tua) 100%);
+}
+section[data-testid="stSidebar"] * { color: #ffffff; }
+.sidebar-logo { text-align: center; margin-bottom: 14px; }
+.sidebar-logo img { width: 130px; border-radius: 12px; border: 2px solid rgba(255,255,255,0.35); }
+.sidebar-logo div { font-weight: 700; margin-top: 8px; letter-spacing: 0.04em; }
+
+/* Header */
+.header-box {
+    display: flex; align-items: center; gap: 20px;
+    background: linear-gradient(135deg, var(--hijau-gelap) 0%, var(--hijau-tua) 100%);
+    padding: 18px 24px; border-radius: var(--radius); margin-bottom: 20px;
+    box-shadow: var(--bayangan);
+}
+.header-box img { height: 84px; border-radius: 10px; border: 2px solid rgba(255,255,255,0.4); }
+.header-box h1 { color: #ffffff; margin: 0; font-size: 1.8rem; line-height: 1.2; }
+.header-box p { color: #a7f3d0; margin: 4px 0 0 0; font-size: 0.95rem; }
+
+/* Kartu ringkasan */
 .kartu-wrap { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 20px; }
 .kartu {
-    flex: 1 1 220px; border-radius: 14px; padding: 18px 20px; color: #ffffff;
-    box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+    flex: 1 1 220px; border-radius: var(--radius); padding: 18px 20px; color: #ffffff;
+    box-shadow: var(--bayangan);
 }
-.kartu .label { font-size: 0.85rem; opacity: 0.92; letter-spacing: 0.04em; text-transform: uppercase; }
-.kartu .nilai { font-size: 1.9rem; font-weight: 700; margin-top: 6px; }
-.kartu .ket { font-size: 0.8rem; opacity: 0.9; margin-top: 4px; }
-.kartu.hijau { background: linear-gradient(135deg, #15803d, #22c55e); }
-.kartu.merah { background: linear-gradient(135deg, #b91c1c, #ef4444); }
-.kartu.biru  { background: linear-gradient(135deg, #1d4ed8, #3b82f6); }
+.kartu .label { font-size: 0.82rem; opacity: 0.92; letter-spacing: 0.05em; text-transform: uppercase; }
+.kartu .nilai { font-size: 1.85rem; font-weight: 700; margin-top: 6px; }
+.kartu .ket { font-size: 0.8rem; opacity: 0.92; margin-top: 4px; }
+.kartu.hijau { background: linear-gradient(135deg, #047857, #10b981); }
+.kartu.merah { background: linear-gradient(135deg, #991b1b, #ef4444); }
+.kartu.biru  { background: linear-gradient(135deg, #064e3b, #0f766e); }
 
+/* Teks bantu */
+.teks-saldo { color: var(--hijau-gelap); font-size: 1.05rem; }
+.teks-saldo b { color: var(--hijau-tua); }
+.judul-merah { color: var(--merah); }
+
+/* Tombol */
 .stButton > button, .stDownloadButton > button, .stFormSubmitButton > button {
-    background-color: #1d4ed8; color: #ffffff; border: none; border-radius: 8px;
-    padding: 0.5rem 1.2rem; font-weight: 600;
+    background: linear-gradient(135deg, var(--hijau-tua), var(--hijau));
+    color: #ffffff; border: none; border-radius: 10px;
+    padding: 0.5rem 1.3rem; font-weight: 600;
+    box-shadow: 0 2px 6px rgba(4, 120, 87, 0.35);
 }
 .stButton > button:hover, .stDownloadButton > button:hover, .stFormSubmitButton > button:hover {
-    background-color: #1e40af; color: #ffffff;
+    background: linear-gradient(135deg, var(--hijau-gelap), var(--hijau-tua)); color: #ffffff;
 }
-button[data-baseweb="tab"] { font-weight: 600; }
-button[data-baseweb="tab"][aria-selected="true"] { color: #1d4ed8; }
+section[data-testid="stSidebar"] .stButton > button,
+section[data-testid="stSidebar"] .stDownloadButton > button {
+    background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.45); box-shadow: none;
+}
+
+/* Tab */
+button[data-baseweb="tab"] { font-weight: 600; color: var(--hijau-gelap); }
+button[data-baseweb="tab"][aria-selected="true"] { color: var(--hijau-tua); }
+div[data-baseweb="tab-highlight"] { background-color: var(--hijau-tua); }
+
+/* Input, tabel, metric */
+div[data-baseweb="input"], div[data-baseweb="select"] > div, textarea {
+    border-radius: 10px !important;
+}
+div[data-testid="stDataFrame"], div[data-testid="stDataEditor"] {
+    border-radius: 12px; overflow: hidden; border: 1px solid rgba(4,120,87,0.25);
+}
+div[data-testid="stMetric"] {
+    background: var(--hijau-pucat); border: 1px solid var(--hijau-muda);
+    border-left: 5px solid var(--hijau-tua); border-radius: 12px; padding: 12px 16px;
+}
+h2, h3, h4 { color: var(--hijau-gelap); }
 </style>
 """
 
 
 def rupiah(n) -> str:
     return "Rp {:,.0f}".format(n).replace(",", ".")
+
+
+def header_html(subtitle: str) -> str:
+    b64 = logo_base64()
+    img = f'<img src="data:image/png;base64,{b64}" alt="Logo STT Cipasung">' if b64 else ""
+    return (
+        f'<div class="header-box">{img}<div><h1>Kas Kelas STT Cipasung</h1>'
+        f"<p>{subtitle}</p></div></div>"
+    )
 
 
 # ------------------------------------------------------------------ Database
@@ -220,10 +323,7 @@ def tampilkan_ringkasan(wadah, live=None) -> None:
 def cek_login() -> bool:
     if st.session_state.get("login"):
         return True
-    st.markdown(
-        '<div class="header-box"><h1>Kas Kelas</h1><p>Login Bendahara</p></div>',
-        unsafe_allow_html=True,
-    )
+    st.markdown(header_html("Login Bendahara"), unsafe_allow_html=True)
     pin = st.text_input("PIN", type="password")
     if st.button("Masuk"):
         if pin == PIN_BENDAHARA:
@@ -286,8 +386,7 @@ def tab_pembayaran():
 def tab_pengambilan() -> None:
     saldo = total_terkumpul() - total_diambil()
     st.markdown(
-        f'<p style="color:#1e3a8a;font-size:1.05rem;">Saldo yang dapat diambil: '
-        f'<b style="color:#15803d;">{rupiah(saldo)}</b></p>',
+        f'<p class="teks-saldo">Saldo yang dapat diambil: <b>{rupiah(saldo)}</b></p>',
         unsafe_allow_html=True,
     )
 
@@ -308,7 +407,7 @@ def tab_pengambilan() -> None:
             catat_pengambilan(str(tanggal), int(jumlah), alasan)
             st.success(f"Pengambilan {rupiah(jumlah)} berhasil dicatat.")
 
-    st.markdown('<h4 style="color:#b91c1c;">Riwayat Pengambilan</h4>', unsafe_allow_html=True)
+    st.markdown('<h4 class="judul-merah">Riwayat Pengambilan</h4>', unsafe_allow_html=True)
     riw = riwayat_pengambilan()
     if riw.empty:
         st.info("Belum ada pengambilan uang.")
@@ -360,7 +459,7 @@ def tab_rekap() -> None:
     st.dataframe(fmt, hide_index=True, use_container_width=True)
 
     st.write("**Kas terkumpul per bulan**")
-    st.bar_chart(pd.Series({b: int(df[b].sum()) for b in NAMA_BULAN}), color="#2563eb")
+    st.bar_chart(pd.Series({b: int(df[b].sum()) for b in NAMA_BULAN}), color="#047857")
 
     st.download_button(
         "Unduh rekap (CSV)",
@@ -377,14 +476,17 @@ def main() -> None:
     if not cek_login():
         return
 
-    st.markdown(
-        '<div class="header-box"><h1>Kas Kelas</h1>'
-        '<p>Sistem pencatatan uang kas mingguan oleh bendahara</p></div>',
-        unsafe_allow_html=True,
-    )
+    st.markdown(header_html("Sistem pencatatan uang kas mingguan oleh bendahara"), unsafe_allow_html=True)
     ringkasan = st.empty()  # diisi setelah tab diproses agar angkanya selalu terbaru
 
     with st.sidebar:
+        b64 = logo_base64()
+        if b64:
+            st.markdown(
+                f'<div class="sidebar-logo"><img src="data:image/png;base64,{b64}">'
+                f"<div>STT CIPASUNG</div></div>",
+                unsafe_allow_html=True,
+            )
         st.write("Login sebagai **Bendahara**")
         if st.button("Keluar"):
             st.session_state["login"] = False
