@@ -1,10 +1,15 @@
 import base64
 import os
 import sqlite3
+from datetime import datetime
+from io import BytesIO
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 from PIL import Image
 
 # ---------------------------------------------------------------- Konfigurasi
@@ -196,7 +201,9 @@ def init_db() -> None:
 
 def daftar_mahasiswa() -> pd.DataFrame:
     with get_conn() as conn:
-        return pd.read_sql_query("SELECT id, nama FROM mahasiswa ORDER BY nama COLLATE NOCASE", conn)
+        return pd.read_sql_query(
+            "SELECT id, nama FROM mahasiswa ORDER BY nama COLLATE NOCASE, id", conn
+        )
 
 
 def tambah_mahasiswa(nama: str) -> bool:
@@ -253,6 +260,187 @@ def rekap_tahunan(tahun: int) -> pd.DataFrame:
         df[nama] = (s.reindex(ids).fillna(0).astype(int) * IURAN_PER_MINGGU).tolist()
     df["Total"] = df[NAMA_BULAN].sum(axis=1)
     return df.reset_index(drop=True)
+
+
+def rekap_tahunan_tampil(tahun: int) -> pd.DataFrame:
+    """Rekap tahunan + baris TOTAL KAS, siap untuk ditampilkan/diekspor."""
+    df = rekap_tahunan(tahun)
+    if df.empty:
+        return df
+    total_row = {"Nama": "TOTAL KAS"}
+    total_row.update({c: int(df[c].sum()) for c in NAMA_BULAN + ["Total"]})
+    return pd.concat([df, pd.DataFrame([total_row])], ignore_index=True)
+
+
+def rekap_bulanan(tahun: int) -> pd.DataFrame:
+    """Rekap detail per mahasiswa per bulan, terurut nama lalu bulan."""
+    kolom = (
+        ["Nama", "Bulan"]
+        + [f"Minggu {w}" for w in range(1, JUMLAH_MINGGU + 1)]
+        + ["Minggu Lunas", "Total (Rp)"]
+    )
+    mhs = daftar_mahasiswa()
+    if mhs.empty:
+        return pd.DataFrame(columns=kolom)
+
+    with get_conn() as conn:
+        bayar = pd.read_sql_query(
+            "SELECT mahasiswa_id, bulan, minggu, lunas FROM pembayaran WHERE tahun=?",
+            conn, params=(tahun,),
+        )
+    status = {
+        (int(r.mahasiswa_id), int(r.bulan), int(r.minggu)): bool(r.lunas)
+        for r in bayar.itertuples()
+    }
+
+    rows = []
+    for mid, nama in mhs[["id", "nama"]].itertuples(index=False):
+        for no_bulan, nama_bulan in enumerate(NAMA_BULAN, start=1):
+            lunas = [
+                status.get((int(mid), no_bulan, w), False)
+                for w in range(1, JUMLAH_MINGGU + 1)
+            ]
+            jumlah = sum(lunas)
+            baris = {"Nama": nama, "Bulan": nama_bulan}
+            for w, status_lunas in enumerate(lunas, start=1):
+                baris[f"Minggu {w}"] = "Lunas" if status_lunas else "Belum"
+            baris["Minggu Lunas"] = jumlah
+            baris["Total (Rp)"] = jumlah * IURAN_PER_MINGGU
+            rows.append(baris)
+    return pd.DataFrame(rows, columns=kolom)
+
+
+def riwayat_pengambilan_tahun(tahun: int) -> pd.DataFrame:
+    with get_conn() as conn:
+        return pd.read_sql_query(
+            """SELECT tanggal AS Tanggal, jumlah AS Jumlah, alasan AS Alasan
+               FROM pengambilan
+               WHERE substr(tanggal, 1, 4) = ?
+               ORDER BY tanggal ASC, id ASC""",
+            conn, params=(str(tahun),),
+        )
+
+
+# ------------------------------------------------------------- Ekspor laporan
+KOLOM_UANG = set(NAMA_BULAN) | {"Total", "Total (Rp)", "Jumlah"}
+FILL_HEADER = PatternFill("solid", fgColor="047857")
+FILL_ZEBRA = PatternFill("solid", fgColor="ECFDF5")
+FILL_TOTAL = PatternFill("solid", fgColor="D1FAE5")
+SIDE_TIPIS = Side(style="thin", color="A7F3D0")
+SIDE_TOTAL = Side(style="double", color="047857")
+BORDER_TIPIS = Border(left=SIDE_TIPIS, right=SIDE_TIPIS, top=SIDE_TIPIS, bottom=SIDE_TIPIS)
+
+
+def buat_csv(df: pd.DataFrame) -> bytes:
+    # utf-8-sig agar karakter terbaca benar saat dibuka di Excel
+    return df.to_csv(index=False, lineterminator="\n").encode("utf-8-sig")
+
+
+def format_rupiah_tampil(df: pd.DataFrame, kolom_uang) -> pd.DataFrame:
+    hasil = df.copy()
+    for c in kolom_uang:
+        if c in hasil.columns:
+            hasil[c] = hasil[c].map(lambda v: rupiah(int(v)) if pd.notna(v) else "")
+    return hasil
+
+
+def _tulis_lembar_excel(ws, df: pd.DataFrame, judul: str, tahun: int) -> None:
+    jumlah_kolom = max(len(df.columns), 1)
+    now = datetime.now()
+
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=jumlah_kolom)
+    sel_judul = ws.cell(row=1, column=1, value=f"{judul} — Tahun {tahun}")
+    sel_judul.font = Font(bold=True, size=14, color="064E3B")
+    sel_judul.alignment = Alignment(horizontal="left", vertical="center")
+    ws.row_dimensions[1].height = 24
+
+    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=jumlah_kolom)
+    sel_sub = ws.cell(
+        row=2, column=1,
+        value=f"Kas Kelas STT Cipasung  |  Diunduh: {now:%d-%m-%Y %H:%M}",
+    )
+    sel_sub.font = Font(size=10, italic=True, color="047857")
+    sel_sub.alignment = Alignment(horizontal="left", vertical="center")
+
+    # Header tabel di baris 4
+    for j, nama_kolom in enumerate(df.columns, start=1):
+        sel = ws.cell(row=4, column=j, value=str(nama_kolom))
+        sel.font = Font(bold=True, color="FFFFFF")
+        sel.fill = FILL_HEADER
+        sel.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        sel.border = BORDER_TIPIS
+    ws.row_dimensions[4].height = 24
+
+    lebar = {j: len(str(kolom)) + 2 for j, kolom in enumerate(df.columns, start=1)}
+    baris_terakhir_data = 4
+    baris_total = None
+
+    for i, (_, baris) in enumerate(df.iterrows()):
+        r = 5 + i
+        baris_terakhir_data = r
+        is_total = str(baris.iloc[0]).strip().upper() == "TOTAL KAS"
+        if is_total:
+            baris_total = r
+        for j, kolom in enumerate(df.columns, start=1):
+            nilai = baris.iloc[j - 1]
+            if nilai is None or (not isinstance(nilai, str) and pd.isna(nilai)):
+                nilai = None
+            elif hasattr(nilai, "item"):
+                nilai = nilai.item()
+
+            sel = ws.cell(row=r, column=j, value=nilai)
+            if isinstance(nilai, (int, float)) and not isinstance(nilai, bool):
+                if kolom in KOLOM_UANG:
+                    sel.number_format = '"Rp" #,##0'
+                    teks = f"Rp {nilai:,.0f}"
+                else:
+                    sel.number_format = "#,##0"
+                    teks = f"{nilai:,.0f}"
+                sel.alignment = Alignment(horizontal="right", vertical="center")
+            else:
+                teks = "" if nilai is None else str(nilai)
+                sel.alignment = Alignment(horizontal="left", vertical="center")
+
+            if is_total:
+                sel.font = Font(bold=True, color="064E3B")
+                sel.fill = FILL_TOTAL
+                sel.border = Border(
+                    left=SIDE_TIPIS, right=SIDE_TIPIS,
+                    top=SIDE_TOTAL, bottom=SIDE_TIPIS,
+                )
+            else:
+                sel.border = BORDER_TIPIS
+                if i % 2 == 1:
+                    sel.fill = FILL_ZEBRA
+
+            lebar[j] = max(lebar[j], len(teks) + 2, len(str(kolom)) + 2)
+
+    for j, w in lebar.items():
+        ws.column_dimensions[get_column_letter(j)].width = min(max(w, 10), 42)
+
+    ws.freeze_panes = "A5"
+    batas_filter = (baris_total - 1) if baris_total else baris_terakhir_data
+    if batas_filter >= 5:
+        ws.auto_filter.ref = f"A4:{get_column_letter(jumlah_kolom)}{batas_filter}"
+
+
+def buat_excel_laporan(tahun: int, rekap_df: pd.DataFrame | None = None) -> bytes:
+    """Workbook Excel berisi 3 lembar rekap yang sudah terurut dan berformat."""
+    if rekap_df is None:
+        rekap_df = rekap_tahunan_tampil(tahun)
+    lembar = [
+        ("Rekap Tahunan", rekap_df, "Rekap Tahunan Kas"),
+        ("Rekap Bulanan", rekap_bulanan(tahun), "Rekap Bulanan (Detail Mingguan)"),
+        ("Riwayat Pengambilan", riwayat_pengambilan_tahun(tahun), "Riwayat Pengambilan Kas"),
+    ]
+    wb = Workbook()
+    wb.remove(wb.active)
+    for nama_lembar, df, judul in lembar:
+        ws = wb.create_sheet(title=nama_lembar[:31])
+        _tulis_lembar_excel(ws, df, judul, tahun)
+    output = BytesIO()
+    wb.save(output)
+    return output.getvalue()
 
 
 # ------------------------------------------------------- Total & pengambilan
@@ -444,29 +632,111 @@ def tab_mahasiswa() -> None:
 
 def tab_rekap() -> None:
     tahun = st.number_input("Tahun", 2020, 2100, int(pd.Timestamp.now().year), key="thn_rekap")
-    df = rekap_tahunan(int(tahun))
+    df = rekap_tahunan_tampil(int(tahun))
     if df.empty:
         st.info("Belum ada data.")
         return
 
-    total_row = {"Nama": "TOTAL KAS"}
-    total_row.update({c: int(df[c].sum()) for c in NAMA_BULAN + ["Total"]})
-    tampil = pd.concat([df, pd.DataFrame([total_row])], ignore_index=True)
-
     st.metric(f"Total kas {int(tahun)}", rupiah(int(df["Total"].sum())))
-    fmt = tampil.copy()
-    for c in NAMA_BULAN + ["Total"]:
-        fmt[c] = fmt[c].map(rupiah)
+    fmt = format_rupiah_tampil(df, NAMA_BULAN + ["Total"])
     st.dataframe(fmt, hide_index=True, use_container_width=True)
 
     st.write("**Kas terkumpul per bulan**")
-    st.bar_chart(pd.Series({b: int(df[b].sum()) for b in NAMA_BULAN}), color="#047857")
+    st.bar_chart(
+        pd.Series({b: int(df.loc[df["Nama"] != "TOTAL KAS", b].sum()) for b in NAMA_BULAN}),
+        color="#047857",
+    )
 
-    st.download_button(
-        "Unduh rekap (CSV)",
-        tampil.to_csv(index=False).encode("utf-8"),
-        file_name=f"rekap_kas_{int(tahun)}.csv",
-        mime="text/csv",
+    unduh_csv, unduh_excel = st.columns(2)
+    with unduh_csv:
+        st.download_button(
+            "Unduh Rekap (CSV)",
+            buat_csv(df),
+            file_name=f"rekap_kas_{int(tahun)}.csv",
+            mime="text/csv",
+            use_container_width=True,
+            key="rekap_csv",
+        )
+    with unduh_excel:
+        st.download_button(
+            "Unduh Rekap (Excel)",
+            buat_excel_laporan(int(tahun), df),
+            file_name=f"rekap_kas_{int(tahun)}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+            key="rekap_xlsx",
+        )
+
+
+def tab_download() -> None:
+    st.markdown("### Pusat Unduhan Rekap")
+    st.caption(
+        "Data sudah tersusun rapi dan terurut: nama mahasiswa A–Z, bulan Januari–Desember, "
+        "dan tanggal pengambilan dari yang paling awal."
+    )
+
+    tahun = int(
+        st.number_input(
+            "Tahun rekap", 2020, 2100, int(pd.Timestamp.now().year), key="thn_download"
+        )
+    )
+    rekap_df = rekap_tahunan_tampil(tahun)
+    bulanan_df = rekap_bulanan(tahun)
+    ambil_df = riwayat_pengambilan_tahun(tahun)
+
+    jenis = st.radio(
+        "Data untuk file CSV",
+        ["Rekap Tahunan", "Rekap Bulanan (Detail)", "Riwayat Pengambilan"],
+        horizontal=True,
+        key="jenis_download",
+    )
+    if jenis == "Rekap Tahunan":
+        data_csv = rekap_df
+        kolom_uang = NAMA_BULAN + ["Total"]
+        nama_file = f"rekap_kas_tahunan_{tahun}"
+    elif jenis == "Rekap Bulanan (Detail)":
+        data_csv = bulanan_df
+        kolom_uang = ["Total (Rp)"]
+        nama_file = f"rekap_kas_bulanan_{tahun}"
+    else:
+        data_csv = ambil_df
+        kolom_uang = ["Jumlah"]
+        nama_file = f"riwayat_pengambilan_{tahun}"
+
+    if data_csv.empty:
+        st.info("Belum ada data untuk pilihan ini.")
+    else:
+        st.write(f"**Pratinjau — {jenis}**")
+        st.dataframe(
+            format_rupiah_tampil(data_csv, kolom_uang),
+            hide_index=True,
+            use_container_width=True,
+        )
+
+    unduh_csv, unduh_excel = st.columns(2)
+    with unduh_csv:
+        st.download_button(
+            "⬇️ Unduh CSV (.csv)",
+            buat_csv(data_csv),
+            file_name=f"{nama_file}.csv",
+            mime="text/csv",
+            use_container_width=True,
+            disabled=data_csv.empty,
+            key="download_csv",
+        )
+    with unduh_excel:
+        st.download_button(
+            "⬇️ Unduh Excel (.xlsx)",
+            buat_excel_laporan(tahun, rekap_df),
+            file_name=f"rekap_kas_lengkap_{tahun}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+            key="download_excel",
+        )
+
+    st.caption(
+        "File Excel berisi 3 lembar sekaligus: **Rekap Tahunan**, "
+        "**Rekap Bulanan (Detail Mingguan)**, dan **Riwayat Pengambilan**."
     )
 
 
@@ -495,7 +765,9 @@ def main() -> None:
         if DB_PATH.exists():
             st.download_button("Backup database", DB_PATH.read_bytes(), file_name="kas_backup.db")
 
-    t1, t2, t3, t4 = st.tabs(["Pembayaran", "Pengambilan Uang", "Kelola Mahasiswa", "Rekap"])
+    t1, t2, t3, t4, t5 = st.tabs(
+        ["Pembayaran", "Pengambilan Uang", "Kelola Mahasiswa", "Rekap", "Unduh Data"]
+    )
     with t1:
         live = tab_pembayaran()
     with t2:
@@ -504,6 +776,8 @@ def main() -> None:
         tab_mahasiswa()
     with t4:
         tab_rekap()
+    with t5:
+        tab_download()
 
     tampilkan_ringkasan(ringkasan, live)
 
